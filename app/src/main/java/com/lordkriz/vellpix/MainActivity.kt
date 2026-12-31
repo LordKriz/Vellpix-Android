@@ -1,0 +1,343 @@
+package com.lordkriz.vellpix
+
+import android.app.TimePickerDialog
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import androidx.lifecycle.Observer
+import java.util.Calendar
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            var workerStatus by remember { mutableStateOf<String?>(null) }
+            val workManager = remember { WorkManager.getInstance(this) }
+            DisposableEffect(workManager) {
+                val updates = workManager.getWorkInfosForUniqueWorkLiveData(WallpaperWorker.NOW_NAME)
+                val observer = Observer<List<WorkInfo>> { jobs ->
+                    val job = jobs.lastOrNull() ?: return@Observer
+                    workerStatus = when (job.state) {
+                        WorkInfo.State.ENQUEUED -> "Wallpaper change queued."
+                        WorkInfo.State.RUNNING -> "Downloading and applying wallpaper…"
+                        WorkInfo.State.SUCCEEDED -> "Wallpaper changed."
+                        WorkInfo.State.FAILED -> job.outputData.getString(WallpaperWorker.ERROR_MESSAGE)
+                            ?: "Wallpaper change failed. Check your settings and try again."
+                        WorkInfo.State.BLOCKED -> "Wallpaper change is waiting."
+                        WorkInfo.State.CANCELLED -> null
+                    }
+                }
+                updates.observe(this@MainActivity, observer)
+                onDispose { updates.removeObserver(observer) }
+            }
+            MaterialTheme {
+                Surface(Modifier.fillMaxSize()) {
+                    VellpixScreen(
+                        initial = SettingsStore.load(this),
+                        workerStatus = workerStatus,
+                        onSave = { settings ->
+                            SettingsStore.save(this, settings)
+                            ScheduleManager.scheduleNext(this, settings)
+                        },
+                        onChangeNow = { settings ->
+                            SettingsStore.save(this, settings)
+                            val request = OneTimeWorkRequestBuilder<WallpaperWorker>().build()
+                            WorkManager.getInstance(this).enqueueUniqueWork(
+                                WallpaperWorker.NOW_NAME,
+                                ExistingWorkPolicy.REPLACE,
+                                request
+                            )
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VellpixScreen(
+    initial: WallpaperSettings,
+    workerStatus: String?,
+    onSave: (WallpaperSettings) -> Unit,
+    onChangeNow: (WallpaperSettings) -> Unit
+) {
+    val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
+    var source by remember { mutableStateOf(initial.source) }
+    var query by remember { mutableStateOf(initial.query) }
+    var category by remember { mutableStateOf(initial.category) }
+    var content by remember { mutableStateOf(initial.content) }
+    var style by remember { mutableStateOf(initial.style) }
+    var apiKey by remember { mutableStateOf(initial.apiKey) }
+    var imageUrl by remember { mutableStateOf(initial.imageUrl) }
+    var folderUri by remember { mutableStateOf(initial.folderUri) }
+    var size by remember { mutableStateOf(initial.size.takeIf { it in WallpaperSettings.RESOLUTIONS } ?: "Auto (this device)") }
+    var mode by remember { mutableStateOf(initial.mode) }
+    var interval by remember { mutableFloatStateOf(initial.interval.toFloat().coerceIn(1f, 999f)) }
+    var timesPerDay by remember { mutableFloatStateOf(initial.timesPerDay.toFloat().coerceIn(1f, 24f)) }
+    var gapHours by remember { mutableFloatStateOf(initial.gapHours.toFloat().coerceIn(1f, 23f)) }
+    var monthlyCount by remember { mutableFloatStateOf(initial.monthlyCount.toFloat().coerceIn(1f, 28f)) }
+    var atHour by remember { mutableFloatStateOf(initial.atHour.toFloat()) }
+    var atMinute by remember { mutableFloatStateOf(initial.atMinute.toFloat()) }
+    var days by remember { mutableStateOf(initial.days.split(',').filter { it.isNotBlank() }.toSet()) }
+    var localStatus by remember { mutableStateOf<String?>(null) }
+
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: SecurityException) { }
+            folderUri = uri.toString()
+            localStatus = "Picture folder selected"
+        }
+    }
+
+    fun currentSettings() = WallpaperSettings(
+        source = source, query = query.trim(), category = category, content = content, style = style,
+        apiKey = apiKey.trim(), imageUrl = imageUrl.trim(), folderUri = folderUri, size = size,
+        mode = mode, interval = interval.toInt().coerceAtLeast(1), timesPerDay = timesPerDay.toInt().coerceIn(1, 24),
+        gapHours = gapHours.toInt().coerceIn(1, 23), monthlyCount = monthlyCount.toInt().coerceIn(1, 28),
+        atHour = atHour.toInt().coerceIn(0, 23), atMinute = atMinute.toInt().coerceIn(0, 59), days = days.sorted().joinToString(",")
+    )
+
+    val sources = listOf("Wallhaven", "Steam game screenshots", "NASA space", "Picsum photos", "My own folder", "Custom image link")
+    val categories = listOf("Games", "Movies", "Anime", "Anything")
+    val contents = listOf("Safe only", "Safe + NSFW (18+)", "NSFW only (18+)")
+    val styles = listOf("Any", "IRL (real people)", "Hentai (drawn)")
+    val sizes = WallpaperSettings.RESOLUTIONS
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Text("Vellpix", style = MaterialTheme.typography.headlineLarge)
+        Text("Set a picture source and schedule for your home screen.", style = MaterialTheme.typography.bodyMedium)
+
+        Section("Schedule") {
+            ChoiceField("Change schedule", mode, WallpaperSettings.MODES) { mode = it }
+            when (mode) {
+                WallpaperSettings.MODE_MINUTES -> NumberField("Change every (minutes)", interval.toInt(), 1..999) { interval = it.toFloat() }
+                WallpaperSettings.MODE_HOURS -> NumberField("Change every (hours)", interval.toInt(), 1..24) { interval = it.toFloat() }
+                WallpaperSettings.MODE_DAILY -> {
+                    NumberField("Times per day", timesPerDay.toInt(), 1..24) { timesPerDay = it.toFloat() }
+                    TimeField(atHour.toInt(), atMinute.toInt()) { h, m -> atHour = h.toFloat(); atMinute = m.toFloat() }
+                    if (timesPerDay.toInt() > 1) NumberField("Hours between changes", gapHours.toInt(), 1..23) { gapHours = it.toFloat() }
+                    currentSettings().dailyScheduleWarning()?.let { warning ->
+                        Text(warning, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Text("Android may delay background changes to save battery.", style = MaterialTheme.typography.bodySmall)
+                }
+                WallpaperSettings.MODE_WEEKLY -> {
+                    Text("Change on", style = MaterialTheme.typography.labelLarge)
+                    listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun").chunked(4).forEach { row ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            row.forEach { day ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(checked = day in days, onCheckedChange = { checked -> days = if (checked) days + day else days - day })
+                                    Text(day)
+                                }
+                            }
+                        }
+                    }
+                    TimeField(atHour.toInt(), atMinute.toInt()) { h, m -> atHour = h.toFloat(); atMinute = m.toFloat() }
+                }
+                WallpaperSettings.MODE_MONTHLY -> {
+                    NumberField("Times per month", monthlyCount.toInt(), 1..28) { monthlyCount = it.toFloat() }
+                    val daysInMonth = Calendar.getInstance().getActualMaximum(Calendar.DAY_OF_MONTH)
+                    val count = monthlyCount.toInt().coerceIn(1, 28)
+                    val dates = (0 until count).map { index ->
+                        if (count == 1) 1 else 1 + index * (daysInMonth - 1) / (count - 1)
+                    }
+                    Text("This month: days ${dates.joinToString(", ")} at %02d:%02d. Dates spread across all $daysInMonth days.".format(atHour.toInt(), atMinute.toInt()), style = MaterialTheme.typography.bodySmall)
+                    TimeField(atHour.toInt(), atMinute.toInt()) { h, m -> atHour = h.toFloat(); atMinute = m.toFloat() }
+                }
+            }
+            if (mode == WallpaperSettings.MODE_MINUTES || mode == WallpaperSettings.MODE_HOURS) {
+                Text("Android may run scheduled changes later to save battery.", style = MaterialTheme.typography.bodySmall)
+            }
+        }
+
+        Section("Picture source") {
+            ChoiceField("Pictures from", source, sources) { source = it }
+            when (source) {
+                "Wallhaven" -> {
+                    OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("Search (optional)") }, singleLine = true)
+                    ChoiceField("Category", category, categories) { category = it }
+                    ChoiceField("Content", content, contents) { content = it }
+                    if (content != contents[0] && category != categories[2]) ChoiceField("NSFW style", style, styles) { style = it }
+                    if (content != contents[0]) {
+                        val missingKey = apiKey.isBlank()
+                        OutlinedTextField(
+                            apiKey, { apiKey = it }, Modifier.fillMaxWidth(), label = { Text("Wallhaven API key") },
+                            singleLine = true, visualTransformation = PasswordVisualTransformation(), isError = missingKey
+                        )
+                        if (missingKey) {
+                            Text("No API key entered. Add a key or choose Safe only.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Need a key?", style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = { uriHandler.openUri("https://wallhaven.cc/settings/account") }) {
+                                Text("Open Wallhaven API settings")
+                            }
+                        }
+                    }
+                    ChoiceField("Phone and tablet resolution", size, sizes) { size = it }
+                    Text("Portrait presets fit phone screens; landscape presets fit tablets or landscape wallpapers.", style = MaterialTheme.typography.bodySmall)
+                }
+                "Steam game screenshots" -> OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("Game name (blank for a random game)") }, singleLine = true)
+                "NASA space" -> OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("Search (blank for nebulae)") }, singleLine = true)
+                "Picsum photos" -> {
+                    ChoiceField("Phone and tablet image size", size, sizes) { size = it }
+                    Text("Random photography. No setup or key needed.", style = MaterialTheme.typography.bodySmall)
+                }
+                "My own folder" -> {
+                    OutlinedButton(onClick = { folderPicker.launch(null) }, modifier = Modifier.fillMaxWidth()) { Text("Choose picture folder") }
+                    Text(folderUri?.let { Uri.parse(it).lastPathSegment ?: "Folder selected" } ?: "Choose a folder containing pictures.", style = MaterialTheme.typography.bodySmall)
+                }
+                "Custom image link" -> OutlinedTextField(imageUrl, { imageUrl = it }, Modifier.fillMaxWidth(), label = { Text("Direct image URL (http:// or https://)") }, singleLine = true)
+            }
+        }
+
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Android changes the home screen wallpaper. Scheduled runs can be delayed by battery management.", style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        Button(
+            onClick = {
+                val settings = currentSettings()
+                val problem = settings.validationError() ?: settings.dailyScheduleWarning()
+                if (problem != null) localStatus = problem
+                else {
+                    onSave(settings)
+                    onChangeNow(settings)
+                    localStatus = null
+                }
+            }, modifier = Modifier.fillMaxWidth()
+        ) { Text("Save schedule & change now") }
+        OutlinedButton(
+            onClick = {
+                val settings = currentSettings()
+                val problem = settings.validationError()
+                if (problem != null) localStatus = problem
+                else { onChangeNow(settings); localStatus = null }
+            }, modifier = Modifier.fillMaxWidth()
+        ) { Text("Change now") }
+        Text(localStatus ?: workerStatus ?: "Ready", style = MaterialTheme.typography.bodyMedium)
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun Section(title: String, content: @Composable () -> Unit) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(title, style = MaterialTheme.typography.titleLarge)
+            content()
+        }
+    }
+}
+
+@Composable
+private fun ChoiceField(label: String, selected: String, options: List<String>, onChange: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(label, style = MaterialTheme.typography.labelLarge)
+        androidx.compose.foundation.layout.Box {
+            OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
+                Text(selected, modifier = Modifier.weight(1f))
+                Text("⌄")
+            }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                options.forEach { option ->
+                    DropdownMenuItem(text = { Text(option) }, onClick = { onChange(option); expanded = false })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NumberField(label: String, value: Int, range: IntRange, onChange: (Int) -> Unit) {
+    var input by remember(label, range) { mutableStateOf(value.toString()) }
+    val focusManager = LocalFocusManager.current
+    OutlinedTextField(
+        value = input,
+        onValueChange = { newText ->
+            if (newText.all(Char::isDigit)) {
+                input = newText
+                val entered = newText.toIntOrNull()
+                if (entered != null && entered in range) onChange(entered)
+            }
+        },
+        modifier = Modifier.fillMaxWidth().onFocusChanged { focus ->
+            if (!focus.isFocused) {
+                val entered = input.toIntOrNull()
+                if (entered == null || entered !in range) input = value.toString()
+                else { input = entered.toString(); onChange(entered) }
+            }
+        },
+        label = { Text(label) },
+        supportingText = { Text("Enter ${range.first}–${range.last}") },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() })
+    )
+}
+
+@Composable
+private fun TimeField(hour: Int, minute: Int, onChange: (Int, Int) -> Unit) {
+    val context = LocalContext.current
+    OutlinedButton(
+        onClick = { TimePickerDialog(context, { _, h, m -> onChange(h, m) }, hour, minute, true).show() },
+        modifier = Modifier.fillMaxWidth()
+    ) { Text("Time: %02d:%02d".format(hour, minute)) }
+}
