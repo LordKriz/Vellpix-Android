@@ -4,14 +4,14 @@ Vellpix changes your Android home-screen wallpaper from online sources or a fold
 
 ## Download and install
 
-Download [Vellpix-Android.apk](Vellpix-Android.apk) to your Android device and open it. Android may ask you to allow installs from the browser or file manager you used.
+Download the [latest Vellpix Android APK](Vellpix-Android.apk) to your Android device and open it. Android may ask you to allow installs from the browser or file manager you used.
 
 This APK is debug-signed for direct testing and sideloading. Publishing on Google Play requires a signed release build made with a private signing key.
 
 ## Features
 
 - Picture sources: Wallhaven, Steam game screenshots, NASA, Picsum, a selected picture folder, and a direct image link.
-- Wallhaven category, content rating, style, search, resolution, and API key settings.
+- Wallhaven category, style, search, resolution, and API key settings, with Safe, Sketchy, and NSFW purity options that rotate when you select multiple levels.
 - Schedules by minute, hour, day, selected weekdays, or several times per calendar month.
 - Phone and tablet portrait and landscape resolution presets.
 - **Change now** to update the home-screen wallpaper immediately.
@@ -29,7 +29,7 @@ You can also build a debug APK from PowerShell:
 .\gradlew.bat :app:assembleDebug
 ```
 
-The build output is `app/build/outputs/apk/debug/app-debug.apk`.
+The build output is `app/build/outputs/apk/debug/app-debug.apk`. The repository's `Vellpix-Android.apk` is the latest debug build (version 1.1.0).
 
 ## App details
 

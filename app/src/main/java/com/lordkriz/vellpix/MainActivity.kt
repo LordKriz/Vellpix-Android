@@ -150,7 +150,7 @@ private fun VellpixScreen(
 
     val sources = listOf("Wallhaven", "Steam game screenshots", "NASA space", "Picsum photos", "My own folder", "Custom image link")
     val categories = listOf("Games", "Movies", "Anime", "Anything")
-    val contents = listOf("Safe only", "Safe + NSFW (18+)", "NSFW only (18+)")
+    val contents = WallpaperSettings.CONTENT_OPTIONS
     val styles = listOf("Any", "IRL (real people)", "Hentai (drawn)")
     val sizes = WallpaperSettings.RESOLUTIONS
 
@@ -212,15 +212,21 @@ private fun VellpixScreen(
                     OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("Search (optional)") }, singleLine = true)
                     ChoiceField("Category", category, categories) { category = it }
                     ChoiceField("Content", content, contents) { content = it }
-                    if (content != contents[0] && category != categories[2]) ChoiceField("NSFW style", style, styles) { style = it }
-                    if (content != contents[0]) {
+                    val selectedPurities = WallpaperSettings.puritiesFor(content)
+                    if (selectedPurities.size > 1) {
+                        Text("Selected purity levels rotate across wallpaper changes.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (selectedPurities.any { it != "100" } && category != categories[2]) {
+                        ChoiceField(if ("001" in selectedPurities) "NSFW style" else "Image style", style, styles) { style = it }
+                    }
+                    if (selectedPurities.any { it != "100" }) {
                         val missingKey = apiKey.isBlank()
                         OutlinedTextField(
                             apiKey, { apiKey = it }, Modifier.fillMaxWidth(), label = { Text("Wallhaven API key") },
                             singleLine = true, visualTransformation = PasswordVisualTransformation(), isError = missingKey
                         )
                         if (missingKey) {
-                            Text("No API key entered. Add a key or choose Safe only.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                            Text("A Wallhaven API key is required for Sketchy or NSFW images.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Need a key?", style = MaterialTheme.typography.bodySmall)
