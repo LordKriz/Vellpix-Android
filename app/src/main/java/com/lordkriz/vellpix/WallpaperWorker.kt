@@ -88,11 +88,12 @@ class WallpaperWorker(context: Context, params: WorkerParameters) : CoroutineWor
             throw IllegalArgumentException("That search term isn't allowed with NSFW.")
         }
         val categories = when {
-            settings.category == "Anime" -> "010"
-            !usesNonSafePurity -> "110"
-            settings.style == "IRL (real people)" -> "001"
-            settings.style == "Hentai (drawn)" -> "010"
-            else -> "111"
+            settings.category == "Anime" -> listOf("010")
+            settings.style == "IRL (real people)" -> listOf("001")
+            settings.style == "Hentai (drawn)" -> listOf("010")
+            nsfw && settings.style == "Any" -> listOf("100", "010", "001")
+            !usesNonSafePurity -> listOf("110")
+            else -> listOf("111")
         }
         if (nsfw) query += " -loli -shota -teen -schoolgirl"
         val sizeFilter = "resolutions=" + screenSize(settings.size)
@@ -101,17 +102,26 @@ class WallpaperWorker(context: Context, params: WorkerParameters) : CoroutineWor
         val previousIndex = purities.indexOf(previousPurity)
         val startIndex = if (previousIndex < 0) 0 else (previousIndex + 1) % purities.size
         val orderedPurities = purities.drop(startIndex) + purities.take(startIndex)
+        val previousCategory = prefs.getString(LAST_WALLHAVEN_STYLE_CATEGORY, null)
+        val previousCategoryIndex = categories.indexOf(previousCategory)
+        val categoryStartIndex = if (previousCategoryIndex < 0) 0 else (previousCategoryIndex + 1) % categories.size
+        val orderedCategories = categories.drop(categoryStartIndex) + categories.take(categoryStartIndex)
 
         for (purity in orderedPurities) {
-            val exact = wallhavenSearch(query, categories, purity, sizeFilter, settings.apiKey).optJSONArray("data")
-            val data = if (exact != null && exact.length() > 0) exact
-                else wallhavenSearch(query, categories, purity, "atleast=" + screenSize(settings.size), settings.apiKey).optJSONArray("data")
-            if (data != null && data.length() > 0) {
-                prefs.edit().putString(LAST_WALLHAVEN_PURITY, purity).apply()
-                return data.getJSONObject(Random.nextInt(data.length())).getString("path")
+            for (categoryFilter in orderedCategories) {
+                val exact = wallhavenSearch(query, categoryFilter, purity, sizeFilter, settings.apiKey).optJSONArray("data")
+                val data = if (exact != null && exact.length() > 0) exact
+                    else wallhavenSearch(query, categoryFilter, purity, "atleast=" + screenSize(settings.size), settings.apiKey).optJSONArray("data")
+                if (data != null && data.length() > 0) {
+                    prefs.edit()
+                        .putString(LAST_WALLHAVEN_PURITY, purity)
+                        .putString(LAST_WALLHAVEN_STYLE_CATEGORY, categoryFilter)
+                        .apply()
+                    return data.getJSONObject(Random.nextInt(data.length())).getString("path")
+                }
             }
         }
-        throw IllegalStateException("No Wallhaven image matched any selected purity. Try another search or size.")
+        throw IllegalStateException("No Wallhaven image matched the selected content and style. Try another search or size.")
     }
 
     private fun wallhavenSearch(query: String, categories: String, purity: String, filter: String, key: String): JSONObject {
@@ -214,5 +224,6 @@ class WallpaperWorker(context: Context, params: WorkerParameters) : CoroutineWor
         const val ERROR_MESSAGE = "vellpix_error_message"
         const val LAST_PICK_URI = "vellpix_last_folder_image_uri"
         private const val LAST_WALLHAVEN_PURITY = "last_wallhaven_purity"
+        private const val LAST_WALLHAVEN_STYLE_CATEGORY = "last_wallhaven_style_category"
     }
 }

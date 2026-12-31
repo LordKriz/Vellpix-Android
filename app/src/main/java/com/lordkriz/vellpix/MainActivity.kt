@@ -216,6 +216,9 @@ private fun VellpixScreen(
                     if (selectedPurities.size > 1) {
                         Text("Selected purity levels rotate across wallpaper changes.", style = MaterialTheme.typography.bodySmall)
                     }
+                    if ("001" in selectedPurities && style == "Any" && category != categories[2]) {
+                        Text("Any rotates through General, Anime, and People results so real person wallpapers get a turn.", style = MaterialTheme.typography.bodySmall)
+                    }
                     if (selectedPurities.any { it != "100" } && category != categories[2]) {
                         ChoiceField(if ("001" in selectedPurities) "NSFW style" else "Image style", style, styles) { style = it }
                     }
