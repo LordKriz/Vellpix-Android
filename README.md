@@ -1,5 +1,7 @@
 # Vellpix
 
+Source code and releases: [github.com/LordKriz/Vellpix-Android](https://github.com/LordKriz/Vellpix-Android).
+
 Vellpix changes your Android home-screen wallpaper from online sources or a folder you choose.
 
 The app has **Home** and **Downloaded** tabs. Home contains wallpaper settings and a live countdown based on the last saved schedule. Editing schedule fields does not change the countdown until you save the schedule. Downloaded shows previews, lets you open or change both folders, and lets you save or unsave images with the star.
