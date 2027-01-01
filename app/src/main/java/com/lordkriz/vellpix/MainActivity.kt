@@ -23,18 +23,30 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +64,11 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.lifecycle.Observer
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Calendar
 
 class MainActivity : ComponentActivity() {
@@ -59,7 +76,24 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             var workerStatus by remember { mutableStateOf<String?>(null) }
+            var appUpdate by remember { mutableStateOf<AppUpdate?>(null) }
+            var updateStatus by remember { mutableStateOf("Checking for app updates…") }
+            var installingUpdate by remember { mutableStateOf(false) }
+            var automaticChangesEnabled by remember { mutableStateOf(ScheduleManager.automaticChangesEnabled(this)) }
+            var scheduleSettings by remember {
+                mutableStateOf(ScheduleManager.loadSavedSettings(this, SettingsStore.load(this)))
+            }
             val workManager = remember { WorkManager.getInstance(this) }
+            LaunchedEffect(Unit) {
+                try {
+                    appUpdate = withContext(Dispatchers.IO) { AppUpdater.check(this@MainActivity) }
+                    updateStatus = appUpdate?.let { "Version ${it.version} is available." } ?: "Vellpix is up to date."
+                } catch (_: NoPublishedReleaseException) {
+                    updateStatus = "No GitHub release is available yet."
+                } catch (_: Exception) {
+                    updateStatus = "Couldn't check for app updates."
+                }
+            }
             DisposableEffect(workManager) {
                 val updates = workManager.getWorkInfosForUniqueWorkLiveData(WallpaperWorker.NOW_NAME)
                 val observer = Observer<List<WorkInfo>> { jobs ->
@@ -81,10 +115,38 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize()) {
                     VellpixScreen(
                         initial = SettingsStore.load(this),
+                        scheduleSettings = scheduleSettings,
                         workerStatus = workerStatus,
+                        appUpdate = appUpdate,
+                        updateStatus = updateStatus,
+                        installingUpdate = installingUpdate,
+                        automaticChangesEnabled = automaticChangesEnabled,
+                        onUpdate = {
+                            appUpdate?.let { update ->
+                                installingUpdate = true
+                                updateStatus = "Downloading version ${update.version}…"
+                                lifecycleScope.launch {
+                                    try {
+                                        withContext(Dispatchers.IO) { AppUpdater.downloadAndInstall(this@MainActivity, update) }
+                                        updateStatus = "Opening Android installer…"
+                                    } catch (error: Exception) {
+                                        updateStatus = error.message ?: "Couldn't download the update."
+                                    } finally {
+                                        installingUpdate = false
+                                    }
+                                }
+                            }
+                        },
+                        onStopAutomaticChanges = {
+                            ScheduleManager.stop(this)
+                            automaticChangesEnabled = false
+                            workerStatus = "Scheduled wallpaper changes stopped."
+                        },
                         onSave = { settings ->
                             SettingsStore.save(this, settings)
                             ScheduleManager.scheduleNext(this, settings)
+                            automaticChangesEnabled = true
+                            scheduleSettings = settings
                         },
                         onChangeNow = { settings ->
                             SettingsStore.save(this, settings)
@@ -103,32 +165,49 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
+@OptIn(ExperimentalMaterial3Api::class)
 private fun VellpixScreen(
     initial: WallpaperSettings,
+    scheduleSettings: WallpaperSettings,
     workerStatus: String?,
+    appUpdate: AppUpdate?,
+    updateStatus: String,
+    installingUpdate: Boolean,
+    automaticChangesEnabled: Boolean,
+    onUpdate: () -> Unit,
+    onStopAutomaticChanges: () -> Unit,
     onSave: (WallpaperSettings) -> Unit,
     onChangeNow: (WallpaperSettings) -> Unit
 ) {
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
-    var source by remember { mutableStateOf(initial.source) }
-    var query by remember { mutableStateOf(initial.query) }
-    var category by remember { mutableStateOf(initial.category) }
-    var content by remember { mutableStateOf(initial.content) }
-    var style by remember { mutableStateOf(initial.style) }
-    var apiKey by remember { mutableStateOf(initial.apiKey) }
-    var imageUrl by remember { mutableStateOf(initial.imageUrl) }
-    var folderUri by remember { mutableStateOf(initial.folderUri) }
-    var size by remember { mutableStateOf(initial.size.takeIf { it in WallpaperSettings.RESOLUTIONS } ?: "Auto (this device)") }
-    var mode by remember { mutableStateOf(initial.mode) }
-    var interval by remember { mutableFloatStateOf(initial.interval.toFloat().coerceIn(1f, 999f)) }
-    var timesPerDay by remember { mutableFloatStateOf(initial.timesPerDay.toFloat().coerceIn(1f, 24f)) }
-    var gapHours by remember { mutableFloatStateOf(initial.gapHours.toFloat().coerceIn(1f, 23f)) }
-    var monthlyCount by remember { mutableFloatStateOf(initial.monthlyCount.toFloat().coerceIn(1f, 28f)) }
-    var atHour by remember { mutableFloatStateOf(initial.atHour.toFloat()) }
-    var atMinute by remember { mutableFloatStateOf(initial.atMinute.toFloat()) }
-    var days by remember { mutableStateOf(initial.days.split(',').filter { it.isNotBlank() }.toSet()) }
-    var localStatus by remember { mutableStateOf<String?>(null) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    val stateHolder = rememberSaveableStateHolder()
+    var source by rememberSaveable { mutableStateOf(initial.source) }
+    var query by rememberSaveable { mutableStateOf(initial.query) }
+    var category by rememberSaveable { mutableStateOf(initial.category) }
+    var content by rememberSaveable { mutableStateOf(initial.content) }
+    var style by rememberSaveable { mutableStateOf(initial.style) }
+    var apiKey by rememberSaveable { mutableStateOf(initial.apiKey) }
+    var folderUri by rememberSaveable { mutableStateOf(initial.folderUri) }
+    var size by rememberSaveable { mutableStateOf(initial.size.takeIf { it in WallpaperSettings.RESOLUTIONS } ?: "Auto (this device)") }
+    var mode by rememberSaveable { mutableStateOf(initial.mode) }
+    var interval by rememberSaveable { mutableFloatStateOf(initial.interval.toFloat().coerceIn(1f, 999f)) }
+    var timesPerDay by rememberSaveable { mutableFloatStateOf(initial.timesPerDay.toFloat().coerceIn(1f, 24f)) }
+    var gapHours by rememberSaveable { mutableFloatStateOf(initial.gapHours.toFloat().coerceIn(1f, 23f)) }
+    var monthlyCount by rememberSaveable { mutableFloatStateOf(initial.monthlyCount.toFloat().coerceIn(1f, 28f)) }
+    var atHour by rememberSaveable { mutableFloatStateOf(initial.atHour.toFloat()) }
+    var atMinute by rememberSaveable { mutableFloatStateOf(initial.atMinute.toFloat()) }
+    var daysText by rememberSaveable { mutableStateOf(initial.days) }
+    val days = daysText.split(',').filter { it.isNotBlank() }.toSet()
+    var localStatus by rememberSaveable { mutableStateOf<String?>(null) }
+    var scheduleCycle by remember { mutableIntStateOf(0) }
+    val clockMillis by produceState(initialValue = System.currentTimeMillis()) {
+        while (true) {
+            delay(1_000)
+            value = System.currentTimeMillis()
+        }
+    }
 
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
         if (uri != null) {
@@ -142,24 +221,64 @@ private fun VellpixScreen(
 
     fun currentSettings() = WallpaperSettings(
         source = source, query = query.trim(), category = category, content = content, style = style,
-        apiKey = apiKey.trim(), imageUrl = imageUrl.trim(), folderUri = folderUri, size = size,
+        apiKey = apiKey.trim(), folderUri = folderUri, size = size,
         mode = mode, interval = interval.toInt().coerceAtLeast(1), timesPerDay = timesPerDay.toInt().coerceIn(1, 24),
         gapHours = gapHours.toInt().coerceIn(1, 23), monthlyCount = monthlyCount.toInt().coerceIn(1, 28),
         atHour = atHour.toInt().coerceIn(0, 23), atMinute = atMinute.toInt().coerceIn(0, 59), days = days.sorted().joinToString(",")
     )
 
-    val sources = listOf("Wallhaven", "Steam game screenshots", "NASA space", "Picsum photos", "My own folder", "Custom image link")
+    val timerSettings = scheduleSettings
+    val nextChangeAt = remember(timerSettings, automaticChangesEnabled, scheduleCycle) {
+        if (automaticChangesEnabled) ScheduleManager.nextChangeAtMillis(timerSettings) else 0L
+    }
+    LaunchedEffect(nextChangeAt, automaticChangesEnabled) {
+        if (automaticChangesEnabled) {
+            delay((nextChangeAt - System.currentTimeMillis()).coerceAtLeast(0L))
+            delay(1_000)
+            scheduleCycle += 1
+        }
+    }
+
+    val sources = listOf("Wallhaven", "Steam game screenshots", "NASA space", "Picsum photos", "My own folder", "Saved images")
     val categories = listOf("Games", "Movies", "Anime", "Anything")
     val contents = WallpaperSettings.CONTENT_OPTIONS
     val styles = listOf("Any", "IRL (real people)", "Hentai (drawn)")
     val sizes = WallpaperSettings.RESOLUTIONS
 
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Text("Vellpix", style = MaterialTheme.typography.headlineLarge)
-        Text("Set a picture source and schedule for your home screen.", style = MaterialTheme.typography.bodyMedium)
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Vellpix", style = MaterialTheme.typography.headlineLarge, modifier = Modifier.weight(1f))
+            if (appUpdate != null) {
+                IconButton(onClick = onUpdate, enabled = !installingUpdate) {
+                    Icon(Icons.Filled.Notifications, contentDescription = "Update available: ${appUpdate.version}")
+                }
+            }
+        }
+        TabRow(selectedTabIndex = selectedTab) {
+            Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Home") })
+            Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Downloaded") })
+        }
+        androidx.compose.foundation.layout.Box(Modifier.weight(1f).fillMaxWidth()) {
+            if (selectedTab == 0) {
+                stateHolder.SaveableStateProvider("Home") {
+                    Column(
+                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 18.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Text("Set a picture source and schedule for your home screen.", style = MaterialTheme.typography.bodyMedium)
+                        val totalSeconds = ((nextChangeAt - clockMillis).coerceAtLeast(0L) / 1_000L)
+                        val daysLeft = totalSeconds / 86_400
+                        val hoursLeft = totalSeconds / 3_600 % 24
+                        val minutesLeft = totalSeconds / 60 % 60
+                        val secondsLeft = totalSeconds % 60
+                        val countdown = if (daysLeft > 0) {
+                            "%dd %02d:%02d:%02d".format(daysLeft, hoursLeft, minutesLeft, secondsLeft)
+                        } else "%02d:%02d:%02d".format(hoursLeft, minutesLeft, secondsLeft)
+                        val nextChange = if (automaticChangesEnabled) "Next wallpaper change in $countdown" else "Wallpaper changes are stopped."
+                        Text(nextChange, style = MaterialTheme.typography.bodyMedium)
+                        if (installingUpdate || updateStatus.startsWith("Couldn't") || updateStatus.startsWith("Downloading")) {
+                            Text(updateStatus, style = MaterialTheme.typography.bodySmall)
+                        }
 
         Section("Schedule") {
             ChoiceField("Change schedule", mode, WallpaperSettings.MODES) { mode = it }
@@ -181,7 +300,7 @@ private fun VellpixScreen(
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             row.forEach { day ->
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Checkbox(checked = day in days, onCheckedChange = { checked -> days = if (checked) days + day else days - day })
+                                    Checkbox(checked = day in days, onCheckedChange = { checked -> daysText = (if (checked) days + day else days - day).sorted().joinToString(",") })
                                     Text(day)
                                 }
                             }
@@ -251,7 +370,7 @@ private fun VellpixScreen(
                     OutlinedButton(onClick = { folderPicker.launch(null) }, modifier = Modifier.fillMaxWidth()) { Text("Choose picture folder") }
                     Text(folderUri?.let { Uri.parse(it).lastPathSegment ?: "Folder selected" } ?: "Choose a folder containing pictures.", style = MaterialTheme.typography.bodySmall)
                 }
-                "Custom image link" -> OutlinedTextField(imageUrl, { imageUrl = it }, Modifier.fillMaxWidth(), label = { Text("Direct image URL (http:// or https://)") }, singleLine = true)
+                "Saved images" -> Text("Vellpix will choose from ${DownloadStore.savedImages(context).size} images in your save folder.", style = MaterialTheme.typography.bodySmall)
             }
         }
 
@@ -278,10 +397,21 @@ private fun VellpixScreen(
                 val problem = settings.validationError()
                 if (problem != null) localStatus = problem
                 else { onChangeNow(settings); localStatus = null }
-            }, modifier = Modifier.fillMaxWidth()
+            }, enabled = automaticChangesEnabled, modifier = Modifier.fillMaxWidth()
         ) { Text("Change now") }
+        OutlinedButton(
+            onClick = onStopAutomaticChanges,
+            enabled = automaticChangesEnabled,
+            modifier = Modifier.fillMaxWidth()
+        ) { Text(if (automaticChangesEnabled) "Stop wallpaper changes" else "Wallpaper changes stopped") }
         Text(localStatus ?: workerStatus ?: "Ready", style = MaterialTheme.typography.bodyMedium)
         Spacer(Modifier.height(8.dp))
+                    }
+                }
+            } else {
+                stateHolder.SaveableStateProvider("Downloaded") { DownloadedScreen() }
+            }
+        }
     }
 }
 

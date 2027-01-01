@@ -1,7 +1,6 @@
 package com.lordkriz.vellpix
 
 import android.content.Context
-import android.net.Uri
 
 data class WallpaperSettings(
     val source: String = "Wallhaven",
@@ -10,7 +9,6 @@ data class WallpaperSettings(
     val content: String = "Safe only",
     val style: String = "Any",
     val apiKey: String = "",
-    val imageUrl: String = "",
     val folderUri: String? = null,
     val size: String = "Auto (this device)",
     val mode: String = MODE_DAILY,
@@ -47,12 +45,6 @@ data class WallpaperSettings(
             return "That search term isn't allowed with NSFW."
         }
         if (source == "My own folder" && folderUri.isNullOrBlank()) return "Choose a folder that contains pictures."
-        if (source == "Custom image link") {
-            val uri = runCatching { Uri.parse(imageUrl) }.getOrNull()
-            if (uri?.scheme !in listOf("http", "https") || uri?.host.isNullOrBlank()) {
-                return "Enter a direct image link starting with http:// or https://."
-            }
-        }
         if (mode == MODE_WEEKLY && days.isBlank()) return "Pick at least one day."
         return null
     }
@@ -96,6 +88,7 @@ data class WallpaperSettings(
         val MODES = listOf(MODE_MINUTES, MODE_HOURS, MODE_DAILY, MODE_WEEKLY, MODE_MONTHLY)
         val RESOLUTIONS = listOf(
             "Auto (this device)",
+            "Any screen size",
             "Phone portrait 1080x2400",
             "Phone landscape 2400x1080",
             "Phone QHD portrait 1440x3200",
@@ -114,7 +107,8 @@ object SettingsStore {
     fun load(context: Context): WallpaperSettings {
         val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         return WallpaperSettings(
-            source = p.getString("source", "Wallhaven") ?: "Wallhaven",
+            source = (p.getString("source", "Wallhaven") ?: "Wallhaven")
+                .takeUnless { it == "Custom image link" } ?: "Wallhaven",
             query = p.getString("query", "") ?: "",
             category = p.getString("category", "Games") ?: "Games",
             content = WallpaperSettings.normalizeContent(
@@ -122,7 +116,6 @@ object SettingsStore {
             ),
             style = p.getString("style", "Any") ?: "Any",
             apiKey = p.getString("apiKey", "") ?: "",
-            imageUrl = p.getString("imageUrl", "") ?: "",
             folderUri = p.getString("folderUri", null),
             size = (p.getString("size", "Auto (this device)") ?: "Auto (this device)")
                 .takeIf { it in WallpaperSettings.RESOLUTIONS } ?: "Auto (this device)",
@@ -145,7 +138,6 @@ object SettingsStore {
             .putString("content", settings.content)
             .putString("style", settings.style)
             .putString("apiKey", settings.apiKey)
-            .putString("imageUrl", settings.imageUrl)
             .putString("folderUri", settings.folderUri)
             .putString("size", settings.size)
             .putString("mode", settings.mode)

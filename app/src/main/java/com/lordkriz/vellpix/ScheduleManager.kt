@@ -9,8 +9,55 @@ import java.util.Calendar
 import java.util.concurrent.TimeUnit
 
 object ScheduleManager {
+    private const val AUTOMATIC_CHANGES_ENABLED = "automatic_changes_enabled"
+    private const val SCHEDULE_PREFS = "vellpix_saved_schedule"
+
+    fun loadSavedSettings(context: Context, fallback: WallpaperSettings): WallpaperSettings {
+        val saved = context.getSharedPreferences(SCHEDULE_PREFS, Context.MODE_PRIVATE)
+        if (!saved.contains("mode")) return fallback
+        return fallback.copy(
+            mode = saved.getString("mode", fallback.mode) ?: fallback.mode,
+            interval = saved.getInt("interval", fallback.interval),
+            timesPerDay = saved.getInt("timesPerDay", fallback.timesPerDay),
+            gapHours = saved.getInt("gapHours", fallback.gapHours),
+            monthlyCount = saved.getInt("monthlyCount", fallback.monthlyCount),
+            atHour = saved.getInt("atHour", fallback.atHour),
+            atMinute = saved.getInt("atMinute", fallback.atMinute),
+            days = saved.getString("days", fallback.days) ?: fallback.days
+        )
+    }
+
+    fun automaticChangesEnabled(context: Context): Boolean =
+        context.getSharedPreferences(SettingsStore.PREFS, Context.MODE_PRIVATE)
+            .getBoolean(AUTOMATIC_CHANGES_ENABLED, true)
+
+    fun stop(context: Context) {
+        context.getSharedPreferences(SettingsStore.PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(AUTOMATIC_CHANGES_ENABLED, false).commit()
+        WorkManager.getInstance(context).apply {
+            cancelUniqueWork(WallpaperWorker.SCHEDULE_NAME)
+            cancelUniqueWork(WallpaperWorker.NOW_NAME)
+        }
+    }
+
     fun scheduleNext(context: Context, settings: WallpaperSettings, replace: Boolean = true) {
-        val delay = (nextTimeMillis(settings) - System.currentTimeMillis()).coerceAtLeast(0L)
+        if (replace) {
+            context.getSharedPreferences(SettingsStore.PREFS, Context.MODE_PRIVATE)
+                .edit().putBoolean(AUTOMATIC_CHANGES_ENABLED, true).apply()
+            context.getSharedPreferences(SCHEDULE_PREFS, Context.MODE_PRIVATE).edit()
+                .putString("mode", settings.mode)
+                .putInt("interval", settings.interval)
+                .putInt("timesPerDay", settings.timesPerDay)
+                .putInt("gapHours", settings.gapHours)
+                .putInt("monthlyCount", settings.monthlyCount)
+                .putInt("atHour", settings.atHour)
+                .putInt("atMinute", settings.atMinute)
+                .putString("days", settings.days)
+                .apply()
+        } else if (!automaticChangesEnabled(context)) {
+            return
+        }
+        val delay = (nextChangeAtMillis(settings) - System.currentTimeMillis()).coerceAtLeast(0L)
         val request = OneTimeWorkRequestBuilder<WallpaperWorker>()
             .setInitialDelay(delay, TimeUnit.MILLISECONDS)
             .setInputData(Data.Builder().putBoolean(WallpaperWorker.INPUT_SCHEDULED, true).build())
@@ -18,6 +65,8 @@ object ScheduleManager {
         val policy = if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.APPEND_OR_REPLACE
         WorkManager.getInstance(context).enqueueUniqueWork(WallpaperWorker.SCHEDULE_NAME, policy, request)
     }
+
+    fun nextChangeAtMillis(settings: WallpaperSettings): Long = nextTimeMillis(settings)
 
     private fun nextTimeMillis(settings: WallpaperSettings): Long {
         val now = System.currentTimeMillis()

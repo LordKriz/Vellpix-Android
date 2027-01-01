@@ -4,13 +4,11 @@ import android.app.WallpaperManager
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
-import android.os.Environment
 import android.util.Log
 import androidx.documentfile.provider.DocumentFile
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
-import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -20,27 +18,41 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 class WallpaperWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
-    override suspend fun doWork(): Result = try {
-        val settings = SettingsStore.load(applicationContext)
-        val error = settings.validationError()
-        if (error != null) throw IllegalArgumentException(error)
-        val image = if (settings.source == "My own folder") folderImage(settings) else onlineImage(settings)
-        val bitmap = BitmapFactory.decodeByteArray(image.bytes, 0, image.bytes.size)
-            ?: throw IllegalArgumentException("The selected source did not return a readable image.")
-        if (settings.source != "My own folder") saveDownloadedImage(image.bytes, image.extension)
-        WallpaperManager.getInstance(applicationContext)
-            .setBitmap(bitmap, null, true, WallpaperManager.FLAG_SYSTEM)
-        bitmap.recycle()
+    override suspend fun doWork(): Result {
+        return try {
+            val isScheduled = inputData.getBoolean(INPUT_SCHEDULED, false)
+            if (!ScheduleManager.automaticChangesEnabled(applicationContext)) return Result.success()
+            val settings = SettingsStore.load(applicationContext)
+            val error = settings.validationError()
+            if (error != null) throw IllegalArgumentException(error)
+            val image = when (settings.source) {
+                "My own folder" -> folderImage(settings)
+                "Saved images" -> DownloadStore.randomSavedImage(applicationContext).let { ImageData(it.first, it.second) }
+                else -> onlineImage(settings)
+            }
+            val bitmap = BitmapFactory.decodeByteArray(image.bytes, 0, image.bytes.size)
+                ?: throw IllegalArgumentException("The selected source did not return a readable image.")
+            if (settings.source != "My own folder" && settings.source != "Saved images") {
+                DownloadStore.saveDownload(applicationContext, image.bytes, image.extension)
+            }
+            if (!ScheduleManager.automaticChangesEnabled(applicationContext)) {
+                bitmap.recycle()
+                return Result.success()
+            }
+            WallpaperManager.getInstance(applicationContext)
+                .setBitmap(bitmap, null, true, WallpaperManager.FLAG_SYSTEM)
+            bitmap.recycle()
 
-        if (inputData.getBoolean(INPUT_SCHEDULED, false)) {
-            ScheduleManager.scheduleNext(applicationContext, settings, replace = false)
+            if (isScheduled && ScheduleManager.automaticChangesEnabled(applicationContext)) {
+                ScheduleManager.scheduleNext(applicationContext, settings, replace = false)
+            }
+            Result.success()
+        } catch (e: Exception) {
+            Log.w("Vellpix", "Wallpaper update failed", e)
+            if (e is WallhavenApiKeyException || e is IllegalArgumentException) {
+                Result.failure(workDataOf(ERROR_MESSAGE to (e.message ?: "Wallpaper change failed.")))
+            } else Result.retry()
         }
-        Result.success()
-    } catch (e: Exception) {
-        Log.w("Vellpix", "Wallpaper update failed", e)
-        if (e is WallhavenApiKeyException || e is IllegalArgumentException) {
-            Result.failure(workDataOf(ERROR_MESSAGE to (e.message ?: "Wallpaper change failed.")))
-        } else Result.retry()
     }
 
     private fun onlineImage(settings: WallpaperSettings): ImageData {
@@ -49,7 +61,6 @@ class WallpaperWorker(context: Context, params: WorkerParameters) : CoroutineWor
             "Steam game screenshots" -> steamImageUrl(settings.query)
             "NASA space" -> nasaImageUrl(settings.query)
             "Picsum photos" -> picsumUrl(settings.size)
-            "Custom image link" -> settings.imageUrl
             else -> throw IllegalArgumentException("Choose a picture source.")
         }
         val bytes = download(url, mapOf("User-Agent" to "Vellpix Android"))
@@ -96,7 +107,7 @@ class WallpaperWorker(context: Context, params: WorkerParameters) : CoroutineWor
             else -> listOf("111")
         }
         if (nsfw) query += " -loli -shota -teen -schoolgirl"
-        val sizeFilter = "resolutions=" + screenSize(settings.size)
+        val sizeFilter = if (settings.size == "Any screen size") "" else "resolutions=" + screenSize(settings.size)
         val prefs = applicationContext.getSharedPreferences(SettingsStore.PREFS, Context.MODE_PRIVATE)
         val previousPurity = prefs.getString(LAST_WALLHAVEN_PURITY, null)
         val previousIndex = purities.indexOf(previousPurity)
@@ -111,6 +122,7 @@ class WallpaperWorker(context: Context, params: WorkerParameters) : CoroutineWor
             for (categoryFilter in orderedCategories) {
                 val exact = wallhavenSearch(query, categoryFilter, purity, sizeFilter, settings.apiKey).optJSONArray("data")
                 val data = if (exact != null && exact.length() > 0) exact
+                    else if (settings.size == "Any screen size") null
                     else wallhavenSearch(query, categoryFilter, purity, "atleast=" + screenSize(settings.size), settings.apiKey).optJSONArray("data")
                 if (data != null && data.length() > 0) {
                     prefs.edit()
@@ -157,7 +169,7 @@ class WallpaperWorker(context: Context, params: WorkerParameters) : CoroutineWor
     }
 
     private fun picsumUrl(size: String): String {
-        val (width, height) = if (size == "Auto (this device)") {
+        val (width, height) = if (size == "Auto (this device)" || size == "Any screen size") {
             val metrics = applicationContext.resources.displayMetrics
             metrics.widthPixels to metrics.heightPixels
         } else {
@@ -200,16 +212,6 @@ class WallpaperWorker(context: Context, params: WorkerParameters) : CoroutineWor
         if (bytes.size >= 2 && bytes[0] == 0x42.toByte() && bytes[1] == 0x4d.toByte()) return ".bmp"
         if (bytes.size >= 12 && String(bytes, 0, 4, Charsets.US_ASCII) == "RIFF" && String(bytes, 8, 4, Charsets.US_ASCII) == "WEBP") return ".webp"
         throw IllegalArgumentException("That source did not return a supported image.")
-    }
-
-    private fun saveDownloadedImage(bytes: ByteArray, extension: String) {
-        val base = applicationContext.getExternalFilesDir(Environment.DIRECTORY_PICTURES) ?: applicationContext.filesDir
-        val folder = File(base, "Vellpix")
-        if (!folder.exists() && !folder.mkdirs()) throw IllegalStateException("Vellpix could not create its picture folder.")
-        val file = File(folder, "vellpix-${System.currentTimeMillis()}$extension")
-        file.writeBytes(bytes)
-        folder.listFiles()?.filter { it.isFile && it.name.startsWith("vellpix-") }
-            ?.sortedByDescending { it.lastModified() }?.drop(30)?.forEach { it.delete() }
     }
 
     private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
