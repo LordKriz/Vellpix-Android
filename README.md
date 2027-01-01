@@ -2,7 +2,7 @@
 
 Vellpix changes your Android home-screen wallpaper from online sources or a folder you choose.
 
-The app has Home and Downloaded tabs. Home contains wallpaper settings and a countdown based on the last saved schedule. Downloaded previews images, opens or changes the download and save folders, and lets you save or unsave images with the star. Starred copies do not count toward the download limit.
+The app has **Home** and **Downloaded** tabs. Home contains wallpaper settings and a live countdown based on the last saved schedule. Editing schedule fields does not change the countdown until you save the schedule. Downloaded shows previews, lets you open or change both folders, and lets you save or unsave images with the star.
 
 ## Download and install
 
@@ -12,14 +12,14 @@ This APK is debug-signed for direct testing and sideloading. Publishing on Googl
 
 ## Features
 
-- Picture sources: Wallhaven, Steam game screenshots, NASA, Picsum, a selected picture folder, and images from the save folder.
+- Picture sources: Wallhaven, Steam game screenshots, NASA, Picsum, a selected picture folder, and random images from your save folder.
 - Wallhaven category, style, search, resolution, and API key settings, with Safe, Sketchy, and NSFW purity options that rotate when you select multiple levels. NSFW's Any style rotates through General, Anime, and People categories.
 - Schedules by minute, hour, day, selected weekdays, or several times per calendar month.
 - Phone and tablet portrait and landscape resolution presets, plus **Any screen size**.
 - A live countdown to the next scheduled wallpaper change.
 - **Change now** to update the home-screen wallpaper immediately.
 - **Stop wallpaper changes** to cancel wallpaper work until you save the schedule again.
-- Downloaded online pictures are kept in Vellpix's default pictures folder, up to 30 images by default. The Downloaded tab includes small image previews, **Open folder** controls for both folders, and a configurable limit from 1 to 500. Starred copies in the save folder do not count toward this limit.
+- Downloaded online pictures are kept in Vellpix's default pictures folder, up to 30 images by default. The Downloaded tab includes small image previews, **Open folder** controls for both folders, and a configurable limit from 1 to 500. Tapping an unfilled star copies an image to the save folder; tapping the filled star removes that copy. Saved copies are excluded from the download limit.
 
 Android may delay background schedule runs to save battery.
 
@@ -37,12 +37,13 @@ You can also build a debug APK from PowerShell:
 .\gradlew.bat :app:assembleDebug
 ```
 
-The build output is `app/build/outputs/apk/debug/app-debug.apk`. The repository's `Vellpix-Android.apk` is the latest debug build (version 1.1.1).
+The build output is `app/build/outputs/apk/debug/app-debug.apk`. The checked-in `Vellpix-Android.apk` is a debug-signed build of version 1.1.1; build from source to get the current code as an APK.
 
 ## App details
 
 - Application ID: `com.lordkriz.vellpix`
 - Minimum Android version: Android 7.0 (API 24)
-- Download storage: app-specific `Pictures/Vellpix`
+- Default download storage: app-specific `Pictures/Vellpix`
+- Default save storage: app-specific `Pictures/Vellpix/Saved`
 
 The Wallhaven API key is stored in Vellpix's private app settings. Keep your device account protected.
